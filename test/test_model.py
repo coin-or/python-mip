@@ -1,3 +1,4 @@
+import gzip
 import re
 from os import environ
 
@@ -33,6 +34,216 @@ if mip.highs.has_highs:
     SOLVERS += [HIGHS]
 if mip.scip.has_scip:
     SOLVERS += [SCIP]
+
+
+@pytest.fixture(params=("lp", "mps.gz"))
+def replacement_model_file(tmp_path, request):
+    path = tmp_path / f"replacement.{request.param}"
+    if request.param == "mps.gz":
+        path.write_bytes(
+            gzip.compress(
+                b"NAME          REPLACEMENT\n"
+                b"ROWS\n"
+                b" N  obj\n"
+                b" G  demand\n"
+                b"COLUMNS\n"
+                b"    x         obj       1             demand    2\n"
+                b"    y         obj       1             demand    2\n"
+                b"RHS\n"
+                b"    rhs       demand    1\n"
+                b"BOUNDS\n"
+                b" BV bnd       x\n"
+                b" BV bnd       y\n"
+                b"ENDATA\n"
+            )
+        )
+        return str(path)
+    m = Model(solver_name=CBC)
+    m.verbose = 0
+    x = m.add_var(name="x", var_type=BINARY, obj=1)
+    y = m.add_var(name="y", var_type=BINARY, obj=1)
+    m += 2 * x + 2 * y >= 1
+    m.write(str(path))
+    return str(path)
+
+
+@pytest.fixture
+def isolated_highs_scheduler(solver):
+    if solver == HIGHS:
+        mip.highs.highslib.Highs_resetGlobalScheduler(1)
+    yield
+    if solver == HIGHS:
+        mip.highs.highslib.Highs_resetGlobalScheduler(1)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("operation", ("clear", "read"))
+@pytest.mark.parametrize("state", ("default", "configured", "solved"))
+def test_clear_and_read_preserve_parameters(
+    solver, operation, state, replacement_model_file, isolated_highs_scheduler
+):
+    m = Model(solver_name=solver)
+    m.verbose = 0
+    settings = {
+        "threads": 2,
+        "cuts": 0,
+        "cut_passes": 5,
+        "clique": 0,
+        "preprocess": 0,
+        "max_seconds": 120,
+        "max_nodes": 3000,
+        "max_solutions": 5,
+        "max_iter": 1234,
+        "cutoff": 100,
+        "integer_tol": 2e-6,
+        "infeas_tol": 3e-6,
+        "opt_tol": 4e-6,
+        "max_mip_gap": 0.02,
+        "max_mip_gap_abs": 1e-8,
+        "seed": 42,
+        "lp_method": mip.LP_Method.DUAL,
+        "sol_pool_size": 5,
+        "verbose": 0,
+    }
+    if solver != HIGHS:
+        settings.update(emphasis=mip.SearchEmphasis.FEASIBILITY, pump_passes=7)
+    if state != "default":
+        for name, value in settings.items():
+            setattr(m, name, value)
+    if state == "solved":
+        old = m.add_var(name="old", var_type=BINARY, obj=7)
+        m += old >= 1
+        assert m.optimize() == OptimizationStatus.OPTIMAL
+        assert m.gap == pytest.approx(0)
+        m.start = [(old, 1)]
+        m.search_progress_log.log.append((0.0, (7.0, 7.0)))
+    before = {name: getattr(m, name) for name in settings}
+
+    if operation == "clear":
+        m.clear()
+        assert m.num_cols == m.num_rows == 0
+        x = m.add_var(name="new", var_type=BINARY, obj=1)
+        m += x >= 1
+    else:
+        m.read(replacement_model_file)
+        assert m.num_cols == 2
+        assert m.num_rows == 1
+        assert m.var_by_name("old") is None
+
+    assert {name: getattr(m, name) for name in settings} == before
+    assert m.status == OptimizationStatus.LOADED
+    assert m.objective_value is None
+    assert m.num_solutions == 0
+    assert m.start == []
+    assert m.gap == mip.INF
+    assert m.search_progress_log.log == []
+    assert m.optimize() == OptimizationStatus.OPTIMAL
+    assert m.objective_value == pytest.approx(1)
+    assert {name: getattr(m, name) for name in settings} == before
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("operation", ("clear", "read"))
+def test_clear_and_read_preserve_generators(solver, operation, replacement_model_file):
+    m = Model(solver_name=solver)
+    m.verbose = 0
+    generator = mip.ConstrsGenerator()
+    m.cuts_generator = generator
+    m.lazy_constrs_generator = generator
+    if operation == "clear":
+        m.clear()
+    else:
+        m.read(replacement_model_file)
+    assert m.cuts_generator is generator
+    assert m.lazy_constrs_generator is generator
+    if operation == "read" and solver in (HIGHS, SCIP):
+        with pytest.raises(NotImplementedError):
+            m.optimize()
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_time_limit_set_before_read_takes_effect(solver, replacement_model_file):
+    m = Model(solver_name=solver)
+    m.verbose = 0
+    m.preprocess = 0
+    m.max_seconds = 0
+    m.read(replacement_model_file)
+    assert m.optimize() != OptimizationStatus.OPTIMAL
+    assert m.objective_value is None
+
+
+class _RequireBothVariables(mip.ConstrsGenerator):
+    def __init__(self):
+        self.calls = 0
+
+    def generate_constrs(self, model, depth=0, npass=0):
+        self.calls += 1
+        x = model.var_by_name("x")
+        y = model.var_by_name("y")
+        if x.x + y.x < 2 - TOL:
+            model.add_lazy_constr(x + y >= 2)
+
+
+@pytest.mark.parametrize("solver", [s for s in SOLVERS if s in (CBC, GUROBI)])
+def test_lazy_generator_set_before_read_takes_effect(solver, replacement_model_file):
+    m = Model(solver_name=solver)
+    m.verbose = 0
+    m.preprocess = 0
+    generator = _RequireBothVariables()
+    m.lazy_constrs_generator = generator
+    m.read(replacement_model_file)
+    assert m.optimize() == OptimizationStatus.OPTIMAL
+    assert generator.calls > 0
+    assert m.objective_value == pytest.approx(2)
+
+
+@pytest.mark.skipif(not has_gurobi_license(), reason="Gurobi license required")
+def test_gurobi_read_preserves_native_limit_values(replacement_model_file):
+    m = Model(solver_name=GUROBI)
+    m.verbose = 0
+    m.solver.set_dbl_param("NodeLimit", 1e50)
+    m.solver.set_dbl_param("IterationLimit", 1e50)
+    m.read(replacement_model_file)
+    assert m.solver.get_dbl_param("NodeLimit") == 1e50
+    assert m.solver.get_dbl_param("IterationLimit") == 1e50
+
+
+@pytest.mark.skipif(not has_gurobi_license(), reason="Gurobi license required")
+@pytest.mark.parametrize("operation", ("clear", "read"))
+def test_gurobi_thread_default_after_replacement(operation, replacement_model_file):
+    m = Model(solver_name=GUROBI)
+    m.verbose = 0
+    m.threads = 2
+    m.read(replacement_model_file)
+    assert m.optimize() == OptimizationStatus.OPTIMAL
+    assert m.solver.get_int_param("Threads") == 2
+
+    m.threads = 0
+    if operation == "clear":
+        m.clear()
+        m.add_var(var_type=BINARY, obj=1)
+    else:
+        m.read(replacement_model_file)
+    assert m.optimize() == OptimizationStatus.OPTIMAL
+    assert m.solver.get_int_param("Threads") == 0
+
+
+@pytest.mark.skipif(not has_gurobi_license(), reason="Gurobi license required")
+def test_gurobi_failed_read_preserves_native_model(tmp_path, replacement_model_file):
+    m = Model(solver_name=GUROBI)
+    m.verbose = 0
+    m.max_seconds = 120
+    m.read(replacement_model_file)
+    assert m.optimize() == OptimizationStatus.OPTIMAL
+    invalid_path = tmp_path / "invalid.lp"
+    invalid_path.write_text("This is not an LP model.\n")
+    with pytest.raises(mip.InterfacingError, match="Could not read model"):
+        m.solver.read(str(invalid_path))
+    assert m.max_seconds == 120
+    assert m.num_cols == 2
+    assert m.optimize() == OptimizationStatus.OPTIMAL
+    assert m.objective_value == pytest.approx(1)
+
 
 # Overall Optimization Tests
 

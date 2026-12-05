@@ -422,12 +422,14 @@ class Model:
         """Clears the model
 
         Variables and constraints are reset and a new solver is instantiated.
-        Like ``lp_method``, CBC LP reoptimization settings are retained and
-        applied to the new solver on optimization.
+        Model parameters and cut/lazy-constraint generators are retained.
+        The solution, MIP start and search progress log are discarded.
+        Generators must look up variables in the current model, e.g. with
+        ``var_by_name``, rather than retain references to cleared variables.
         """
         # creating a new solver instance
+        previous_solver = self.solver
         sense = self.sense
-        verbose = self.solver.get_verbose()
 
         if self.solver_name.upper() in ["GRB", "GUROBI"]:
             import mip.gurobi
@@ -462,16 +464,12 @@ class Model:
         self.constrs = mip.ConstrList(self)
         self.vars = mip.VarList(self)
 
-        # restore verbose (solver is recreated above with default log level 1)
-        self.solver.set_verbose(verbose)
+        previous_solver._copy_settings(self.solver)
 
-        # initializing additional control variables
-        self.__cuts = 1
-        self.__cuts_generator = None
-        self.__lazy_constrs_generator = None
         self.__start = []
         self._status = mip.OptimizationStatus.LOADED
-        self.__threads = 0
+        self.__gap = mip.INF
+        self.__plog = mip.ProgressLog()
 
     def copy(self: "Model", solver_name: str = "") -> "Model":
         """Creates a copy of the current model
@@ -720,8 +718,9 @@ class Model:
            :code:`.bas`
              `optimal basis <http://lpsolve.sourceforge.net/5.5/bas-format.htm>`_ for the linear programming relaxation.
 
-        Note: reading a new problem clears the current formulation. As with
-        ``lp_method``, CBC LP reoptimization settings are retained.
+        Note: reading a new problem clears the current formulation, solution
+        and MIP start, but retains Model parameters and cut/lazy-constraint
+        generators. Generators must use variables from the newly loaded model.
 
         Args:
             path(str): file name

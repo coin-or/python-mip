@@ -21,6 +21,17 @@ class Solver(ABC):
     def __del__(self: "Solver"):
         pass
 
+    def _copy_settings(self, target: "Solver") -> None:
+        """Copy solver-backed Model parameters to a replacement solver."""
+        target.set_verbose(self.get_verbose())
+        target.set_max_seconds(self.get_max_seconds())
+        target.set_max_nodes(self.get_max_nodes())
+        target.set_max_solutions(self.get_max_solutions())
+        target.set_cutoff(self.get_cutoff())
+        max_iter = self.get_max_iter()
+        if max_iter is not None:
+            target.set_max_iter(max_iter)
+
     @abstractmethod
     def add_var(
         self: "Solver",

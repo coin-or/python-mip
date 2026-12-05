@@ -160,6 +160,33 @@ def test_clear_preserves_solver_sense_and_verbosity():
     assert x.x == pytest.approx(3)
 
 
+@pytest.mark.parametrize("operation", ("clear", "read"))
+@pytest.mark.parametrize("state", ("default", "configured", "lp"))
+def test_replacement_preserves_feasibility_pump_schedule(tmp_path, operation, state):
+    m = model()
+    x = m.add_var(name="x", var_type=mip.BINARY, obj=1)
+    m += x >= 1
+    path = str(tmp_path / "model.lp")
+    m.write(path)
+    if state != "default":
+        m.pump_passes = 7
+    frequency = m.solver._scip.getParam("heuristics/feaspump/freq")
+    passes = m.pump_passes
+    if state == "lp":
+        assert m.optimize(relax=True) == mip.OptimizationStatus.OPTIMAL
+
+    if operation == "clear":
+        m.clear()
+        x = m.add_var(var_type=mip.BINARY, obj=1)
+        m += x >= 1
+    else:
+        m.read(path)
+    assert m.pump_passes == passes
+    assert m.solver._scip.getParam("heuristics/feaspump/freq") == frequency
+    assert m.optimize() == mip.OptimizationStatus.OPTIMAL
+    assert m.objective_value == pytest.approx(1)
+
+
 def test_write_preserves_cached_solution(tmp_path):
     m = model()
     x = m.add_var(obj=1)

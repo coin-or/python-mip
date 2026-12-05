@@ -589,6 +589,15 @@ class SolverGurobi(Solver):
     def set_num_threads(self, threads: int):
         self.__threads = threads
 
+    def _copy_settings(self, target: Solver) -> None:
+        if not isinstance(target, SolverGurobi):
+            raise TypeError("Gurobi settings require a Gurobi solver")
+        for name in ("OutputFlag", "SolutionLimit", "MIPFocus", "PumpPasses"):
+            target.set_int_param(name, self.get_int_param(name))
+        # Keep native limits: the public getters clamp them to Python integers.
+        for name in ("TimeLimit", "NodeLimit", "IterationLimit", "Cutoff"):
+            target.set_dbl_param(name, self.get_dbl_param(name))
+
     def optimize(
         self, relax: bool = False, lp_preprocess: bool = False
     ) -> OptimizationStatus:
@@ -883,9 +892,9 @@ class SolverGurobi(Solver):
         # todo: Set limits even when they are 'inf'
         if max_time != INF:
             self.set_dbl_param("TimeLimit", max_time)
-        if max_nodes != INF:
+        if max_nodes != mip.INT_MAX:
             self.set_dbl_param("NodeLimit", max_nodes)
-        if max_sol != INF:
+        if max_sol != mip.INT_MAX:
             self.set_int_param("SolutionLimit", max_sol)
 
     def set_objective(self, lin_expr: LinExpr, sense: str = "") -> None:
@@ -971,14 +980,15 @@ class SolverGurobi(Solver):
                 break
 
         if is_model:
-            GRBfreemodel(self._model)
-            self._model = ffi.new("GRBmodel **")
-            st = GRBreadmodel(self._env, file_path.encode("utf-8"), self._model)
+            loaded = ffi.new("GRBmodel **")
+            # Parameters belong to the model environment, not the original one.
+            st = GRBreadmodel(GRBgetenv(self._model), file_path.encode("utf-8"), loaded)
             if st != 0:
                 raise InterfacingError(
                     "Could not read model {}, check contents".format(file_path)
                 )
-            self._model = self._model[0]
+            GRBfreemodel(self._model)
+            self._model = loaded[0]
         else:
             error = GRBread(self._model, file_path.encode("utf-8"))
             if error:

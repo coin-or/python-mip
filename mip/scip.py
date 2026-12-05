@@ -777,6 +777,20 @@ class SolverScip(mip.Solver):
     def get_emphasis(self):
         return self._emphasis
 
+    def _get_persistent_parameters(self) -> dict[str, object]:
+        params = self._scip.getParams()
+        if self._lp_params is not None:
+            params.update(self._lp_params)
+        return params
+
+    def _copy_settings(self, target: mip.Solver) -> None:
+        if not isinstance(target, SolverScip):
+            raise TypeError("SCIP settings require a SCIP solver")
+        target.set_verbose(self.get_verbose())
+        target._scip.setParams(self._get_persistent_parameters())
+        target._emphasis = self._emphasis
+        target.set_cutoff(self.get_cutoff())
+
     def set_emphasis(self, emph):
         choices = {
             mip.SearchEmphasis.DEFAULT: scip.SCIP_PARAMEMPHASIS.DEFAULT,
@@ -846,10 +860,7 @@ class SolverScip(mip.Solver):
         if file_path.lower().endswith(".bas"):
             raise NotImplementedError("SCIP basis files are not implemented")
         loaded = scip.Model()
-        params = self._scip.getParams()
-        if self._lp_params is not None:
-            params.update(self._lp_params)
-        loaded.setParams(params)
+        loaded.setParams(self._get_persistent_parameters())
         loaded.hideOutput(not self._verbose)
         if file_path.lower().endswith(".gz"):
             # Some SCIP builds do not include the native gzip reader.

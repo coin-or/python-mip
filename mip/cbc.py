@@ -690,6 +690,11 @@ class SolverCbc(Solver):
         if cbclib.Cbc_setParam(self._model, name.encode(), value.encode()) != 0:
             raise ValueError(f"CBC rejected {name}={value}")
 
+    def _copy_settings(self, target: Solver) -> None:
+        super()._copy_settings(target)
+        target.set_emphasis(self.get_emphasis())
+        target.set_pump_passes(self.get_pump_passes())
+
     def __clear_sol(self: "SolverCbc"):
         self.__x = EmptyVarSol(self.model)
         self.__rc = EmptyVarSol(self.model)
