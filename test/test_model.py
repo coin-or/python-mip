@@ -57,6 +57,10 @@ def replacement_model_file(tmp_path, request):
                 b"ENDATA\n"
             )
         )
+        if request.node.callspec.params.get("solver") == HIGHS:
+            uncompressed_path = path.with_suffix("")
+            uncompressed_path.write_bytes(gzip.decompress(path.read_bytes()))
+            path = uncompressed_path
         return str(path)
     m = Model(solver_name=CBC)
     m.verbose = 0
