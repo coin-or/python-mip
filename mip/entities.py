@@ -606,7 +606,10 @@ class Var:
         if isinstance(other, Var):
             return LinExpr([self, other], [1, -1], sense="=")
         if isinstance(other, LinExpr):
-            return LinExpr([self], [1]) == other
+            result = LinExpr([self], [1])
+            result.add_expr(other, -1)
+            result.sense = "="
+            return result
         if isinstance(other, numbers.Real):
             return LinExpr([self], [1], -1 * other, sense="=")
 
@@ -616,7 +619,10 @@ class Var:
         if isinstance(other, Var):
             return LinExpr([self, other], [1, -1], sense="<")
         if isinstance(other, LinExpr):
-            return LinExpr([self], [1]) <= other
+            result = LinExpr([self], [1])
+            result.add_expr(other, -1)
+            result.sense = "<"
+            return result
         if isinstance(other, numbers.Real):
             return LinExpr([self], [1], -1 * other, sense="<")
 
@@ -626,7 +632,10 @@ class Var:
         if isinstance(other, Var):
             return LinExpr([self, other], [1, -1], sense=">")
         if isinstance(other, LinExpr):
-            return LinExpr([self], [1]) >= other
+            result = LinExpr([self], [1])
+            result.add_expr(other, -1)
+            result.sense = ">"
+            return result
         if isinstance(other, numbers.Real):
             return LinExpr([self], [1], -1 * other, sense=">")
 
