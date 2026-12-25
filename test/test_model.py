@@ -858,6 +858,7 @@ def test_constraint_with_var_and_lin_expr(solver):
     assert constr.const == 0
     assert constr.expr == {x: 1, y: -1, z: -1}
     assert constr.sense == ">"
+    assert term.expr == {y: 1, z: 1}
 
 
 @skip_on(NotImplementedError)

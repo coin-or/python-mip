@@ -375,6 +375,49 @@ To verify correctness and solve a small instance:
 
 Run: ``python benchmarks/tsp_flow_bench.py --build-only``
 
+Var-to-expression comparisons
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The TSP flow build also exercises many constraints whose left-hand side is a
+single variable and whose right-hand side is a linear expression. Constructing
+those comparisons used to create and then copy an intermediate expression.
+Avoiding that redundant copy gave a modest improvement in total model creation
+time:
+
+.. list-table::
+   :header-rows: 1
+   :align: center
+   :class: numtable
+   :widths: 12 16 16 16 14
+
+   * - :math:`n`
+     - constraints
+     - before (s)
+     - after (s)
+     - change
+   * - 200
+     - 40,399
+     - 0.301
+     - 0.287
+     - -4.7%
+   * - 300
+     - 90,599
+     - 0.670
+     - 0.643
+     - -4.0%
+   * - 400
+     - 160,799
+     - 1.224
+     - 1.190
+     - -2.8%
+
+These are CBC build-only times on Linux with CPython 3.14.11, taking the
+median of three runs for each size. They include variable creation and all
+Python-side expression construction, not just calls into CBC. Re-run the
+current measurement with
+``python benchmarks/tsp_flow_bench.py 200 300 400 --build-only`` and compare
+medians; the broader API comparison and batch-assembly trade-offs are above.
+
 
 Resource-Constrained Project Scheduling (RCPSP)
 ------------------------------------------------
