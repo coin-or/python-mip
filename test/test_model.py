@@ -1714,3 +1714,27 @@ def test_solve_relaxation(solver):
         assert c1.slack == pytest.approx(0.0)
         assert c2.slack == pytest.approx(0.0)
         assert c3.slack == pytest.approx(0.0)
+
+
+@skip_on(NotImplementedError)
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_no_solution_after_infeasible_reoptimization(solver):
+    m = Model(solver_name=solver)
+    x = m.add_var("x", ub=10.0)
+    y = m.add_var("y", ub=10.0)
+    c = m.add_constr(x + y <= 5)
+    m.objective = mip.maximize(x + y)
+
+    status = m.optimize()
+    assert status == OptimizationStatus.OPTIMAL
+    assert m.objective_value == pytest.approx(5.0)
+
+    # make the model infeasible and solve again
+    m.add_constr(x + y >= 8)
+    status = m.optimize()
+    assert status == OptimizationStatus.INFEASIBLE
+    assert m.num_solutions == 0
+    assert m.objective_value is None
+    assert x.x is None
+    assert y.x is None
+    assert c.slack is None
