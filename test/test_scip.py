@@ -135,7 +135,8 @@ def test_lp_iteration_limit_stops_without_retrying_and_preserves_node_limit():
     m += x + 2 * y <= 4
     m.max_nodes = 3
     m.max_iter = 1
-    assert m.optimize(max_seconds=1) == mip.OptimizationStatus.TRUNCATED
+    # generous time limit: only the iteration limit should stop the solve
+    assert m.optimize(max_seconds=60) == mip.OptimizationStatus.TRUNCATED
     assert m.solver._scip.getStatus() == "nodelimit"
     assert m.solver._scip.getNLPIterations() == 1
     assert m.max_nodes == 3

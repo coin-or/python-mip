@@ -136,6 +136,7 @@ class Model:
         self.__gap = mip.INF
         self.__store_search_progress_log = False
         self.__plog = mip.ProgressLog()
+        self.cbc_progress_callback = None
         self.__integer_tol = 1e-6
         self.__infeas_tol = 1e-6
         self.__opt_tol = 1e-6
@@ -606,6 +607,89 @@ class Model:
 
         return mip.ConflictGraph(self)
 
+    def _cbc_solver(self):
+        from mip.cbc import SolverCbc
+
+        if not isinstance(self.solver, SolverCbc):
+            raise NotImplementedError("This operation is only available with CBC")
+        return self.solver
+
+    def cbc_set_parameter(self, name: str, value):
+        """Set a CBC command-line parameter for subsequent CBC operations.
+
+        CBC validates most names and values when an operation runs, not here.
+        Use full parameter names and consult CBC's parameter documentation.
+        Settings are specific to this solver instance and are not copied.
+        """
+        value = str(value)
+        if not isinstance(name, str) or not name.strip() or not value.strip():
+            raise ValueError("CBC parameter names and values must not be empty")
+        self._cbc_solver().set_cbc_parameter(name, value)
+
+    def cbc_strengthen(self) -> mip.OptimizationStatus:
+        """Strengthen this model in place without solving an LP.
+
+        Rows may be changed, removed, or added. Existing constraint references
+        are reindexed; deleted constraints get index -1. Variables retain their
+        indices. The previous solution is discarded. Returns LOADED on success
+        or INFEASIBLE if CBC proves infeasibility.
+        """
+        solver = self._cbc_solver()
+        solver.set_num_threads(self.threads)
+        result = solver.strengthen_model()
+        self._status = (
+            mip.OptimizationStatus.INFEASIBLE
+            if result
+            else mip.OptimizationStatus.LOADED
+        )
+        self.__gap = mip.INF
+        self.__plog = mip.ProgressLog()
+        return self._status
+
+    def cbc_run_spp_grasp(self) -> mip.OptimizationStatus:
+        """Run CBC's SppGrasp heuristic without solving an LP.
+
+        Returns FEASIBLE if an incumbent is available, otherwise
+        NO_SOLUTION_FOUND. A feasible result does not prove optimality;
+        CBC retains it for a subsequent solve. SOS and lazy constraints are
+        unsupported. This heuristic is intended for set packing/partitioning.
+        """
+        solver = self._cbc_solver()
+        solver.set_num_threads(self.threads)
+        try:
+            solver.run_spp_grasp()
+        except BaseException:
+            self._status = mip.OptimizationStatus.LOADED
+            self.__gap = mip.INF
+            self.__plog = mip.ProgressLog()
+            raise
+        self._status = (
+            mip.OptimizationStatus.FEASIBLE
+            if solver.get_num_solutions()
+            else mip.OptimizationStatus.NO_SOLUTION_FOUND
+        )
+        self.__gap = mip.INF
+        self.__plog = mip.ProgressLog()
+        return self._status
+
+    @property
+    def cbc_progress_callback(self):
+        """CBC progress callable, or None to disable.
+
+        The callable receives a :class:`~mip.CbcProgress` snapshot and may
+        return a truthy value to request termination. CBC serializes callbacks,
+        but may invoke them on a solver thread. Return quickly and do not
+        modify the model inside the callback. Exceptions stop the operation and
+        are re-raised afterwards.
+        """
+        return self.__cbc_progress_callback
+
+    @cbc_progress_callback.setter
+    def cbc_progress_callback(self, callback):
+        if callback is not None and not callable(callback):
+            raise TypeError("cbc_progress_callback must be callable or None")
+        self.__cbc_progress_callback = callback
+
     def optimize(
         self: "Model",
         max_seconds: mip.Numeric = mip.INF,
@@ -675,7 +759,13 @@ class Model:
             max_nodes_same_incumbent,
         )
 
-        self._status = self.solver.optimize(relax, lp_preprocess)
+        try:
+            self._status = self.solver.optimize(relax, lp_preprocess)
+        except BaseException:
+            self._status = mip.OptimizationStatus.LOADED
+            self.__gap = mip.INF
+            self.__plog = mip.ProgressLog()
+            raise
         # has a solution
         if (
             self._status
@@ -687,7 +777,7 @@ class Model:
         ):
             best = self.objective_value
             lb = self.objective_bound
-            if abs(best) <= 1e-10:
+            if lb is None or abs(best) <= 1e-10:
                 self.__gap = mip.INF
             else:
                 self.__gap = abs(best - lb) / abs(best)

@@ -1,0 +1,25 @@
+Set-packing/partitioning regression fixtures
+=============================================
+
+Source: https://github.com/h-g-s/set-packing-partitioning-instances
+Revision: efb9b4ac61b8d1a5486be33b097b5822be1c240a
+License: EPL-2.0 (same as Python-MIP).
+
+Instance  Rows  Columns  Nonzeros  Proven optimum
+rmp05      292      974      4523      11004.3355
+rmp06      254      679      2923      37607.783
+rmp08      329     1044      4750      30151.5533
+
+These are the unmodified compressed MPS files from the collection. Their
+respective SHA-256 hashes are:
+
+rmp05  c4a7babc67102f513ae859523e964b87c3f36d10ac18bcf05da4d309aeadc758
+rmp06  3894bab16809b38fc49ea5f5f398114edf07a3c5fa17ee739509bd82c411e96f
+rmp08  cc6861fea5cd339985d6e0cf5fe257253bc0e5be5d13ab7a4c5dd52a1b4adee0
+
+The matching sparse .sol files are complete assignments: omitted variables
+are zero. They were generated with CBC from cbcbox 2.938 using one thread
+and zero requested relative and absolute MIP gaps. CBC, HiGHS and SCIP
+independently proved the objectives above with the same gap settings.
+The regression tests validate the vectors against the original and
+strengthened models and can load them as MIP starts when debugging.

@@ -110,17 +110,19 @@ except Exception as e:
 if has_cbc:
     ffi.cdef(
         """
-    typedef int(*cbc_progress_callback)(void *model,
-                                        int phase,
-                                        int step,
-                                        const char *phaseName,
-                                        double seconds,
-                                        double lb,
-                                        double ub,
-                                        int nint,
-                                        int *vecint,
-                                        void *cbData
-                                        );
+    typedef struct {
+        int struct_size;
+        int kind;
+        double seconds;
+        double primal;
+        double dual;
+        double gap;
+        int nodes;
+        int has_incumbent;
+        int has_bound;
+        const char *source;
+    } Cbc_ProgressInfo;
+    typedef int (*cbc_progress_info_callback)(void *, const Cbc_ProgressInfo *, void *);
 
     typedef void(*cbc_callback)(void *model, int msgno, int ndouble,
         const double *dvec, int nint, const int *ivec,
@@ -136,14 +138,14 @@ if has_cbc:
 
     void *Cbc_newModel();
 
-    void Cbc_readLp(Cbc_Model *model, const char *file);
+    int Cbc_readLp(Cbc_Model *model, const char *file);
 
     int Cbc_readBasis(Cbc_Model *model, const char *filename);
 
     int Cbc_writeBasis(Cbc_Model *model, const char *filename, char
         writeValues, int formatType);
 
-    void Cbc_readMps(Cbc_Model *model, const char *file);
+    int Cbc_readMps(Cbc_Model *model, const char *file);
 
     char Cbc_supportsGzip();
 
@@ -369,6 +371,11 @@ if has_cbc:
 
     int Cbc_solve(Cbc_Model *model);
 
+    char Cbc_isInitialSolveProvenOptimal(Cbc_Model *model);
+    int Cbc_strengthenModelWithRowMapping(Cbc_Model *model, int *rowMap, int rowMapSize);
+    int Cbc_runSppGrasp(Cbc_Model *model);
+    void Cbc_setProgressCallback(Cbc_Model *model, cbc_progress_info_callback cb, void *data);
+
     int Cbc_solveLinearProgram(Cbc_Model *model);
 
     int Cbc_resolve(Cbc_Model *model);
@@ -400,7 +407,7 @@ if has_cbc:
 
     void *Cbc_getSolverPtr(Cbc_Model *model);
 
-    void *Cbc_deleteModel(Cbc_Model *model);
+    void Cbc_deleteModel(Cbc_Model *model);
 
     int Osi_getNumIntegers( void *osi );
 
@@ -528,9 +535,6 @@ if has_cbc:
 
     void Cbc_registerCallBack(Cbc_Model *model,
         cbc_callback userCallBack);
-
-    void Cbc_addProgrCallback(void *model,
-        cbc_progress_callback prgcbc, void *appData);
 
     void Cbc_clearCallBack(Cbc_Model *model);
 
@@ -689,6 +693,135 @@ class SolverCbc(Solver):
     def set_lp_reopt_parameter(self, name: str, value: str):
         if cbclib.Cbc_setParam(self._model, name.encode(), value.encode()) != 0:
             raise ValueError(f"CBC rejected {name}={value}")
+
+    def set_cbc_parameter(self, name: str, value: str):
+        if cbclib.Cbc_setParam(self._model, name.encode(), value.encode()) != 0:
+            raise ValueError(f"CBC rejected {name}={value}")
+
+    def _with_progress(self, operation, store_log=False, normalize_final=False):
+        callback = self.model.cbc_progress_callback
+        if callback is None and not store_log:
+            return operation()
+        errors = []
+        final_event = []
+
+        def deliver(event):
+            if store_log:
+                if self.get_objective_sense() == MINIMIZE:
+                    bounds = (
+                        event.dual if event.dual is not None else -mip.INF,
+                        event.primal if event.primal is not None else mip.INF,
+                    )
+                else:
+                    bounds = (
+                        event.primal if event.primal is not None else -mip.INF,
+                        event.dual if event.dual is not None else mip.INF,
+                    )
+                self.__log.append((event.seconds, bounds))
+            return int(bool(callback(event))) if callback is not None else 0
+
+        @ffi.callback("int(void *, const Cbc_ProgressInfo *, void *)")
+        def progress(model, info, data):
+            if errors:
+                return 1
+            try:
+                if info.struct_size < ffi.sizeof("Cbc_ProgressInfo"):
+                    raise RuntimeError("CBC progress snapshot is too small")
+                primal = info.primal + self._objconst if info.has_incumbent else None
+                dual = info.dual + self._objconst if info.has_bound else None
+                gap = None
+                if primal is not None and dual is not None:
+                    denominator = max(abs(primal), abs(dual))
+                    gap = abs(primal - dual) / denominator if denominator else 0.0
+                kinds = ("incumbent", "bound", "tick", "final")
+                event = mip.CbcProgress(
+                    kind=kinds[info.kind] if 0 <= info.kind < len(kinds) else "unknown",
+                    seconds=info.seconds,
+                    primal=primal,
+                    dual=dual,
+                    gap=gap,
+                    nodes=info.nodes,
+                    source=ffi.string(info.source).decode("utf-8", "replace")
+                    if info.source != ffi.NULL
+                    else "",
+                )
+                if normalize_final and event.kind == "final":
+                    final_event.append(event)
+                    return 0
+                return deliver(event)
+            except BaseException as exc:
+                errors.append(exc)
+                return 1
+
+        cbclib.Cbc_setProgressCallback(self._model, progress, ffi.NULL)
+        try:
+            result = operation()
+        finally:
+            cbclib.Cbc_setProgressCallback(self._model, ffi.NULL, ffi.NULL)
+        if errors:
+            raise errors[0]
+        if final_event:
+            # CBC 2.938 can report a flipped final objective after presolve.
+            event = final_event[-1]
+            primal, dual = self.__obj_val, self.__obj_bound
+            gap = None
+            if primal is not None and dual is not None:
+                denominator = max(abs(primal), abs(dual))
+                gap = abs(primal - dual) / denominator if denominator else 0.0
+            deliver(
+                mip.CbcProgress(
+                    event.kind,
+                    event.seconds,
+                    primal,
+                    dual,
+                    gap,
+                    event.nodes,
+                    event.source,
+                )
+            )
+        return result
+
+    def strengthen_model(self):
+        if self.__threads:
+            threads = multip.cpu_count() if self.__threads == -1 else self.__threads
+            cbclib.Cbc_setIntParam(self._model, INT_PARAM_THREADS, threads)
+        n_rows = self.num_rows()
+        row_map = ffi.new("int[]", max(1, n_rows))
+        result = self._with_progress(
+            lambda: cbclib.Cbc_strengthenModelWithRowMapping(
+                self._model, row_map, n_rows
+            )
+        )
+        if result < 0:
+            raise RuntimeError("CBC model strengthening failed")
+        self.__clear_sol()
+        self.model.constrs.remap_constrs(list(row_map[0:n_rows]), self.num_rows())
+        return result
+
+    def run_spp_grasp(self):
+        if self.model.lazy_constrs_generator is not None:
+            raise ValueError("CBC standalone SppGrasp does not support lazy constraints")
+        if self.__threads >= 1:
+            cbclib.Cbc_setIntParam(self._model, INT_PARAM_THREADS, self.__threads)
+        elif self.__threads == -1:
+            cbclib.Cbc_setIntParam(self._model, INT_PARAM_THREADS, multip.cpu_count())
+        try:
+            result = self._with_progress(lambda: cbclib.Cbc_runSppGrasp(self._model))
+            if result < 0:
+                raise RuntimeError(
+                    "CBC standalone SppGrasp failed or model is unsupported"
+                )
+        except BaseException:
+            self.__clear_sol()
+            raise
+        self.__clear_sol()
+        solution = cbclib.Cbc_bestSolution(self._model)
+        if solution != ffi.NULL:
+            self.__x = solution
+            self.__slack = cbclib.Cbc_getRowSlack(self._model)
+            self.__obj_val = cbclib.Cbc_getObjValue(self._model) + self._objconst
+            self.__num_solutions = cbclib.Cbc_numberSavedSolutions(self._model)
+        return result
 
     def _copy_settings(self, target: Solver) -> None:
         super()._copy_settings(target)
@@ -1036,6 +1169,20 @@ class SolverCbc(Solver):
     def optimize(
         self, relax: bool = False, lp_preprocess: bool = False
     ) -> OptimizationStatus:
+        self.__log = []
+        try:
+            return self._with_progress(
+                lambda: self._optimize(relax, lp_preprocess),
+                store_log=self.model.store_search_progress_log and not relax,
+                normalize_final=not relax,
+            )
+        except BaseException:
+            self.__clear_sol()
+            raise
+
+    def _optimize(
+        self, relax: bool = False, lp_preprocess: bool = False
+    ) -> OptimizationStatus:
         # get name indexes from an osi problem
         def cbc_get_osi_name_indexes(osi_solver) -> dict[str, int]:
             nameIdx = {}
@@ -1046,28 +1193,6 @@ class SolverCbc(Solver):
                 nameIdx[cname] = i
 
             return nameIdx
-
-        # progress callback
-        @ffi.callback(
-            """
-            int (void *, int, int, const char *, double, double, double,
-            int, int *, void *)
-        """
-        )
-        def cbc_progress_callback(
-            model,
-            phase: int,
-            step: int,
-            phaseName,
-            seconds: mip.Numeric,
-            lb: mip.Numeric,
-            ub: mip.Numeric,
-            nint: int,
-            vint,
-            cbData,
-        ) -> int:
-            self.__log.append((seconds, (lb, ub)))
-            return -1
 
         # incumbent callback
         def cbc_inc_callback(
@@ -1258,9 +1383,6 @@ class SolverCbc(Solver):
         elif self.model.clique == 1:
             cbc_set_parameter(self, "clique", "forceon")
 
-        if self.model.store_search_progress_log:
-            cbclib.Cbc_addProgrCallback(self._model, cbc_progress_callback, ffi.NULL)
-
         if self.model.integer_tol >= 0.0:
             cbclib.Cbc_setDblParam(
                 self._model, DBL_PARAM_INT_TOL, self.model.integer_tol
@@ -1318,9 +1440,10 @@ class SolverCbc(Solver):
             return OptimizationStatus.UNBOUNDED
 
         if cbclib.Cbc_getNumIntegers(self._model):
-            self.__obj_bound = (
-                cbclib.Cbc_getBestPossibleObjValue(self._model) + self._objconst
-            )
+            if cbclib.Cbc_isInitialSolveProvenOptimal(self._model) != CHAR_ZERO:
+                self.__obj_bound = (
+                    cbclib.Cbc_getBestPossibleObjValue(self._model) + self._objconst
+                )
 
             if cbclib.Cbc_numberSavedSolutions(self._model) >= 1:
                 self.__x = cbclib.Cbc_getColSolution(self._model)

@@ -216,6 +216,17 @@ class ConstrList(Sequence):
     def update_constrs(self: "ConstrList", n_constrs: int):
         self.__constrs = [mip.Constr(self.__model, i) for i in range(n_constrs)]
 
+    def remap_constrs(self, row_map: list[int], n_constrs: int):
+        new = [None] * n_constrs
+        for constr, idx in zip(self.__constrs, row_map):
+            constr.idx = idx
+            if idx >= 0:
+                new[idx] = constr
+        self.__constrs = [
+            constr if constr is not None else mip.Constr(self.__model, i)
+            for i, constr in enumerate(new)
+        ]
+
 
 # same as previous class, but does not stores
 # anything and does not allows modification,

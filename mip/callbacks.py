@@ -3,7 +3,21 @@ with the solver engine"""
 
 from __future__ import annotations
 from collections import defaultdict
+from dataclasses import dataclass as _dataclass
 import mip
+
+
+@_dataclass(frozen=True)
+class CbcProgress:
+    """A CBC progress snapshot. Missing primal or dual bounds are ``None``."""
+
+    kind: str
+    seconds: float
+    primal: float | None
+    dual: float | None
+    gap: float | None
+    nodes: int
+    source: str
 
 
 class BranchSelector:

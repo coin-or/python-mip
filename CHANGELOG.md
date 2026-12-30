@@ -1,6 +1,33 @@
-# Changelog — python-mip 2.0
+# Changelog — python-mip
 
-> Changes since **1.17.1**
+---
+
+## 3.0.0
+
+### New features
+
+- Standalone CBC model strengthening (`Model.cbc_strengthen()`) and the SppGrasp
+  heuristic for set packing/partitioning (`Model.cbc_run_spp_grasp()`), both
+  usable without solving the LP relaxation.
+- CBC parameters can be set by name with `Model.cbc_set_parameter()`.
+- Primal and dual bound monitoring through `Model.cbc_progress_callback`.
+- Optional SCIP backend, installed with `pip install "mip[scip]"` (CPython only;
+  cut and lazy-constraint callbacks, SOS and search progress logging are not
+  yet supported).
+- Presolve/preprocessing can be configured for HiGHS.
+
+### Improvements and fixes
+
+- `clear()` and `read()` preserve solver settings and registered callbacks.
+- Restored CBC search progress logging with current CBC versions.
+- HiGHS falls back to the `highsbox` native library on all platforms, including
+  PyPy.
+- Faster comparisons between variables and linear expressions.
+- Added Python 3.15 and PyPy 3.12 to the tested versions.
+
+### Requirements
+
+- `cbcbox>=2.939`.
 
 ---
 

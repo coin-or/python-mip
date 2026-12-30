@@ -11,6 +11,7 @@ Python MIP Documentation
    examples
    sos
    custom
+   cbc
    bench
    extern
    classes

@@ -3,7 +3,7 @@
 Installation
 ============
 
-Python-MIP requires Python 3.5 or newer. Since Python-MIP is included in the `Python Package Index <https://pypi.org>`_, once you have a `Python installation <https://www.python.org/downloads>`_, installing it is as easy as entering in the command prompt:
+Python-MIP requires Python 3.11 or newer. Since Python-MIP is included in the `Python Package Index <https://pypi.org>`_, once you have a `Python installation <https://www.python.org/downloads>`_, installing it is as easy as entering in the command prompt:
 
 .. code-block:: sh
 
