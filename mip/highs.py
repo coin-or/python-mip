@@ -1162,6 +1162,11 @@ class SolverHighs(mip.Solver):
         lp_preprocess: bool = False,
     ) -> "mip.OptimizationStatus":
         self._flush()
+        # discard the solution of a previous run
+        self._x = []
+        self._rc = []
+        self._pi = []
+
         if relax:
             # Temporarily change variable types.
             # Original types are stored in list var_type.
@@ -1581,7 +1586,11 @@ class SolverHighs(mip.Solver):
             return self._pi[constr.idx]
         return None
 
-    def constr_get_slack(self: "SolverHighs", constr: "mip.Constr") -> mip.Numeric:
+    def constr_get_slack(
+        self: "SolverHighs", constr: "mip.Constr"
+    ) -> mip.Numeric | None:
+        if not self._x:
+            return None
         expr = constr.expr
         activity = sum(coef * var.x for var, coef in expr.expr.items())
         rhs = -expr.const
